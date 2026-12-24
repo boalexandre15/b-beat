@@ -1,4 +1,9 @@
-# b.beat
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
+    <img src="assets/logo-light.svg" alt="b.beat" width="360">
+  </picture>
+</h1>
 
 **O batimento do seu servidor de casa.** Sua máquina manda um sinal a cada 5 minutos. Quando ele para, o b.beat avisa você, de fora.
 

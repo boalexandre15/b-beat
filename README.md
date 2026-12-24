@@ -1,4 +1,9 @@
-# b.beat
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
+    <img src="assets/logo-light.svg" alt="b.beat" width="360">
+  </picture>
+</h1>
 
 **A heartbeat for your home server.** Your machine sends a signal every 5 minutes. When it stops, b.beat alerts you from outside.
 
