@@ -1,0 +1,17 @@
+{
+  "name": "b-beat",
+  "version": "1.0.0",
+  "description": "A heartbeat for your home server: a Cloudflare Worker that alerts you when the machine goes silent",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "test": "node --test tests/*.test.js",
+    "dev": "wrangler dev --test-scheduled",
+    "deploy": "wrangler deploy"
+  },
+  "devDependencies": {
+    "wrangler": "^4.172.1"
+  }
+}
