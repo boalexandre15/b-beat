@@ -1,11 +1,35 @@
 {
   "name": "b-beat",
-  "version": "1.0.0",
-  "description": "A heartbeat for your home server: a Cloudflare Worker that alerts you when the machine goes silent",
+  "version": "2.0.0",
+  "description": "A heartbeat for your machines and tasks: a Cloudflare Worker that alerts you when one goes silent",
   "license": "MIT",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=22" },
+  "cloudflare": {
+    "bindings": {
+      "TOKEN": {
+        "description": "Your password for b.beat. Use at least 16 letters and digits, such as the output of `openssl rand -hex 32`, and keep it."
+      },
+      "TELEGRAM_TOKEN": {
+        "description": "Where alerts go. In Telegram, send `/newbot` to [@BotFather](https://t.me/BotFather) and paste the token it gives you."
+      },
+      "TIMEZONE": {
+        "description": "Time zone of the alerts, such as `America/Sao_Paulo`."
+      },
+      "LANGUAGE": {
+        "description": "Language of the alerts: `en` or `pt`."
+      },
+      "EMAIL_FROM": {
+        "description": "Optional. Leave empty if you use Telegram."
+      },
+      "EMAIL_TO": {
+        "description": "Optional. Leave empty if you use Telegram."
+      }
+    }
+  },
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "test": "node --test tests/*.test.js",
     "dev": "wrangler dev --test-scheduled",

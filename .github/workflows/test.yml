@@ -22,6 +22,6 @@ jobs:
           node-version: 24
       - run: node --test
       - if: runner.os == 'Linux'
-        run: shellcheck clients/b-beat.sh
+        run: shellcheck public/b-beat.sh
       - if: runner.os == 'Linux'
         run: npm ci && npx wrangler deploy --dry-run

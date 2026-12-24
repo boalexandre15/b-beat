@@ -3,26 +3,21 @@
   "name": "b-beat",
   "main": "src/index.js",
   "compatibility_date": "2026-11-01",
-  // Lets probes reach other Workers of yours on the same workers.dev subdomain.
+  // Lets checks reach other Workers of yours on the same workers.dev subdomain.
   "compatibility_flags": ["global_fetch_strictly_public"],
   "workers_dev": true,
   "observability": { "enabled": true },
   "triggers": { "crons": ["*/5 * * * *"] },
-  // No "id" on purpose: Wrangler creates the KV namespace on the first deploy.
-  "kv_namespaces": [{ "binding": "STATE" }],
+  "assets": { "directory": "public" },
+  "durable_objects": { "bindings": [{ "name": "MONITOR", "class_name": "Monitor" }] },
+  "exports": { "Monitor": { "type": "durable-object", "storage": "sqlite" } },
   "send_email": [{ "name": "EMAIL" }],
   "vars": {
-    "MACHINE_NAME": "Server",
-    "LIMIT_MIN": 15,
     "TIMEZONE": "UTC",
+    // Language of the alerts: "en" or "pt".
     "LANGUAGE": "en",
     // Leave both empty if you do not use email.
     "EMAIL_FROM": "",
-    "EMAIL_TO": "",
-    "UPS": false,
-    "PROBES": [
-      // { "name": "My site", "url": "https://example.com/" },
-      // { "name": "Home Assistant", "url": "https://ha.example.com/", "needs_machine": true, "max_status": 499 }
-    ]
+    "EMAIL_TO": ""
   }
 }

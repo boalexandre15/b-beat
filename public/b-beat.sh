@@ -1,10 +1,12 @@
 #!/bin/sh
 # b.beat client for macOS, Linux and BSD. Sends a signal to your Worker every 5 minutes.
 #
-#   sh b-beat.sh install      ask for the address and token, test them and schedule the signal
-#   sh b-beat.sh send         send one signal now
-#   sh b-beat.sh status       show what is installed and test it
-#   sh b-beat.sh uninstall    remove the schedule and the saved token
+#   sh b-beat.sh install [address] [name]    ask for the token, test it and schedule the signal
+#   sh b-beat.sh send                        send one signal now
+#   sh b-beat.sh run <name> <every> <command...>
+#                                            run a task and report whether it worked; every: 30m, 1h, 1d, 7d
+#   sh b-beat.sh status                      show what is installed and test it
+#   sh b-beat.sh uninstall                   remove the schedule and the saved token
 #
 # As root it runs from boot, before anyone logs in. As a regular user on macOS it runs only while that user is logged in.
 set -eu
@@ -38,6 +40,7 @@ load() {
   url=${B_BEAT_URL:-$(saved url)}
   url=${url%/}
   token=${B_BEAT_TOKEN:-$(saved token)}
+  name=${B_BEAT_NAME:-$(saved name)}
   ups=${B_BEAT_UPS:-$(saved ups)}
   [ -n "$url" ] || die "not installed. Run: sh b-beat.sh install"
   check
@@ -49,7 +52,25 @@ post() {
   code=$(printf 'header = "Authorization: Bearer %s"\n' "$token" |
     curl --config - --silent --show-error --max-time 20 --output /dev/null --write-out '%{http_code}' \
       --request POST --header "Content-Type: application/json" --data "$2" "$url$1") || return 1
-  case $code in 2??) ;; *) echo "HTTP $code" >&2; return 1 ;; esac
+  case $code in
+    2??) ;;
+    503) echo "HTTP 503: the Worker is not ready. Open $url in a browser to see what is missing" >&2; return 1 ;;
+    *) echo "HTTP $code" >&2; return 1 ;;
+  esac
+}
+
+# "My server" becomes "/My%20server". Without a name the Worker uses "Server".
+in_path() { if [ -n "$1" ]; then printf '/'; printf '%s' "$1" | od -An -v -tx1 | tr -d ' \n' | sed 's/../%&/g'; fi; }
+
+# Seconds since boot. With it, the Worker can tell a restart from a lost connection.
+uptime_json() {
+  if [ -r /proc/uptime ]; then
+    up=$(cut -d. -f1 /proc/uptime)
+  else
+    boot=$(sysctl -n kern.boottime 2>/dev/null | sed 's/^{ sec = //; s/[^0-9].*//')
+    up=$([ -z "$boot" ] || echo $(($(date +%s) - boot)))
+  fi
+  case $up in ''|*[!0-9]*) echo '{}' ;; *) echo "{\"uptime\":$up}" ;; esac
 }
 
 ups_json() {
@@ -66,11 +87,24 @@ ups_json() {
 }
 
 send() {
-  post /ping '{}' || die "the signal was not accepted by $url"
+  post "/ping$(in_path "$name")" "$(uptime_json)" || die "the signal was not accepted by $url"
   if [ -n "$ups" ]; then
     reading=$(ups_json) || die "signal sent, but the UPS \"$ups\" could not be read with upsc"
-    post /ups "$reading" || die "signal sent, but the UPS reading was refused (is UPS set to true in wrangler.jsonc?)"
+    post "/ups$(in_path "$name")" "$reading" || die "signal sent, but the UPS reading was refused"
   fi
+}
+
+# The task's own result always wins: a monitor that is out of reach must not make a good backup look bad.
+run() {
+  [ $# -ge 3 ] || die "usage: b-beat.sh run <name> <every> <command...>"
+  task=$(in_path "$1")
+  every=$2
+  shift 2
+  result=0
+  "$@" || result=$?
+  if [ "$result" = 0 ]; then route=ping; else route=fail; fi
+  post "/$route$task?every=$every" '{}' || echo "b.beat: the result was not accepted by $url" >&2
+  exit "$result"
 }
 
 ask() {
@@ -117,10 +151,11 @@ EOF
 install() {
   command -v curl >/dev/null || die "curl is required"
   [ "$SYSTEM" = Darwin ] || command -v crontab >/dev/null || die "cron is required (packages: cron, cronie or busybox)"
-  url=${B_BEAT_URL:-$(ask 'Worker address (https://...): ')}
+  url=${1:-${B_BEAT_URL:-$(ask 'Worker address (https://...): ')}}
   url=${url%/}
   token=${B_BEAT_TOKEN:-$(ask 'Token: ' secret)}
-  ups=${B_BEAT_UPS:-}
+  name=${2:-${B_BEAT_NAME:-$(uname -n | cut -d. -f1)}}
+  ups=${B_BEAT_UPS-$(saved ups)} # kept when installing again; B_BEAT_UPS= turns it off
   check
   send
   mkdir -p "$DIR"
@@ -128,9 +163,10 @@ install() {
   [ "$0" -ef "$DIR/b-beat.sh" ] || cp "$0" "$DIR/b-beat.sh"
   printf '%s\n' "$url" > "$DIR/url"
   printf '%s\n' "$token" > "$DIR/token"
+  printf '%s\n' "$name" > "$DIR/name"
   if [ -n "$ups" ]; then printf '%s\n' "$ups" > "$DIR/ups"; else rm -f "$DIR/ups"; fi
   schedule
-  echo "b.beat installed. The signal goes to $url every 5 minutes."
+  echo "b.beat installed. \"$name\" sends a signal to $url every 5 minutes."
   [ "$SYSTEM" = Darwin ] || echo "Make sure the cron service is running and starts at boot."
 }
 
@@ -145,6 +181,7 @@ status() {
   need_install
   load
   echo "address: $url"
+  echo "name: ${name:-Server}"
   if [ "$SYSTEM" = Darwin ]; then
     launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1 && echo "schedule: active" || echo "schedule: missing"
   else
@@ -156,21 +193,23 @@ status() {
 
 uninstall() {
   need_install
+  gone=$(saved name)
   if [ "$SYSTEM" = Darwin ]; then
     launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
     rm -f "$PLIST"
   elif crontab -l 2>/dev/null | grep -q "# $LABEL\$"; then
     crontab_without_us | crontab -
   fi
-  rm -f "$DIR/url" "$DIR/token" "$DIR/ups" "$DIR/b-beat.sh"
+  rm -f "$DIR/url" "$DIR/token" "$DIR/name" "$DIR/ups" "$DIR/b-beat.sh"
   rmdir "$DIR" 2>/dev/null || true
-  echo "b.beat removed. The Worker will report this machine as silent once; delete the Worker if you no longer need it."
+  echo "b.beat removed. Now remove \"$gone\" on the page too, or you will get one alert about it."
 }
 
 case ${1:-} in
-  install) install ;;
+  install) shift; install "$@" ;;
   send) load; send ;;
+  run) shift; load; run "$@" ;;
   status) status ;;
   uninstall) uninstall ;;
-  *) sed -n '2,9s/^# \{0,1\}//p' "$0"; exit 2 ;;
+  *) sed -n '2,12s/^# \{0,1\}//p' "$0"; exit 2 ;;
 esac

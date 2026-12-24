@@ -5,83 +5,61 @@
   </picture>
 </h1>
 
-**O batimento do seu servidor de casa.** Sua máquina manda um sinal a cada 5 minutos. Quando ele para, o b.beat avisa você, de fora.
+**O batimento das suas máquinas e tarefas.** Elas mandam um sinal. Quando uma fica em silêncio, o b.beat avisa você, de fora.
 
 [English](README.md)
 
-Um monitor que roda na mesma máquina que ele vigia morre junto com ela. O b.beat roda no Cloudflare Workers, então continua funcionando quando o servidor fica sem luz, trava ou perde a internet.
+![A página do b.beat: a cauda do logo pulsa no topo enquanto tudo está no ar, acima de 30 dias de histórico de cada máquina](assets/page.jpg)
 
-- Avisos por Telegram, e-mail ou [ntfy](https://ntfy.sh)
-- Um aviso quando o problema começa e outro quando termina
-- Também testa seus sites e avisa depois de três falhas seguidas
-- Página opcional com a bateria do nobreak, lida do [NUT](https://networkupstools.org)
-- Clientes para macOS, Linux e Windows, sem nada para compilar
+Um monitor que roda na mesma máquina que ele vigia morre junto com ela. O b.beat roda no Cloudflare Workers, na sua própria conta, então continua funcionando quando o servidor fica sem luz, trava ou perde a internet.
+
+- **Máquinas.** Clientes para macOS, Linux e Windows, sem nada para compilar
+- **Tarefas.** Saiba quando o backup da noite falhou, ou nem rodou
+- **Sites.** Um aviso depois de três falhas seguidas. Se a máquina por trás do site caiu, você recebe um aviso, não dois
+- **O motivo.** Quando a máquina volta, o aviso diz se ela reiniciou ou só perdeu a conexão
+- **Energia.** Com um nobreak no [NUT](https://networkupstools.org), um aviso quando falta luz e a bateria na página
+- **Uma página só.** Ela pulsa enquanto tudo está no ar e fica reta quando algo não está
+- Avisos por Telegram, e-mail ou [ntfy](https://ntfy.sh): um quando o problema começa e outro quando termina
 - Feito para caber no plano gratuito da Cloudflare
 
-**Serve para você?** Ele atende uma máquina que fica sempre ligada: Mac mini, Raspberry Pi, NAS, mini PC. Um notebook que dorme será dado como sem sinal. Se você precisa de várias máquinas, página de status ou muitos tipos de teste, veja o [Uptime Kuma](https://github.com/louislam/uptime-kuma), o [Healthchecks](https://github.com/healthchecks/healthchecks) ou o [UptimeFlare](https://github.com/lyc8503/UptimeFlare).
+Um notebook que dorme será dado como sem sinal. Se você precisa de equipes, páginas de status públicas ou muitos tipos de teste, veja o [Uptime Kuma](https://github.com/louislam/uptime-kuma), o [Healthchecks](https://github.com/healthchecks/healthchecks) ou o [UptimeFlare](https://github.com/lyc8503/UptimeFlare).
 
 ## Instalação
 
-Você precisa de uma [conta na Cloudflare](https://dash.cloudflare.com/sign-up) e do [Node.js](https://nodejs.org) 22 ou mais novo em qualquer computador.
+Você precisa de uma [conta na Cloudflare](https://dash.cloudflare.com/sign-up).
 
-### 1. Baixe o código
+**1. Crie um bot no Telegram.** No Telegram, mande `/newbot` para o [@BotFather](https://t.me/BotFather) e guarde o token que ele der. Para usar e-mail ou ntfy, veja [Canais de aviso](#canais-de-aviso).
+
+**2. Publique.** O botão copia este projeto para a sua conta no GitHub ou GitLab e publica na sua conta da Cloudflare.
+
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/boalexandre15/b-beat)
+
+Ele pede dois segredos: `TELEGRAM_TOKEN`, do passo 1, e `TOKEN`, uma senha que você escolhe, com pelo menos 16 letras e números. `openssl rand -hex 32` cria uma boa. Aproveite e ponha `LANGUAGE` como `pt` e `TIMEZONE` como `America/Sao_Paulo`.
+
+**3. Abra o endereço do seu Worker**, como `https://b-beat.seu-nome.workers.dev`, e entre com o `TOKEN`. A página conecta o Telegram e mostra o comando para rodar em cada máquina.
+
+**4. Teste de verdade.** Rode o cliente com `uninstall` em uma máquina e espere cerca de 20 minutos pelo aviso. Depois instale de novo: uma segunda mensagem diz que a máquina voltou.
+
+<details>
+<summary>Publicar pelo terminal</summary>
+
+Com o [Node.js](https://nodejs.org) 22 ou mais novo:
 
 ```sh
 git clone https://github.com/boalexandre15/b-beat.git
 cd b-beat
 npm install
-```
-
-Abra o `wrangler.jsonc` e ajuste `MACHINE_NAME`, `TIMEZONE` (como `America/Sao_Paulo`) e `LANGUAGE` (`pt`).
-
-### 2. Publique o Worker
-
-```sh
 npx wrangler login
 npx wrangler deploy
-```
-
-Guarde o endereço que aparece, como `https://b-beat.seu-nome.workers.dev`.
-
-### 3. Crie o token
-
-O token é uma senha que só o Worker e a sua máquina conhecem. Gere um e guarde:
-
-```sh
-node -p "crypto.randomBytes(32).toString('hex')"
 npx wrangler secret put TOKEN
-```
-
-### 4. Escolha para onde vão os avisos
-
-Escolha pelo menos um. O aviso conta como enviado quando um deles aceita, então um segundo canal é uma boa reserva.
-
-**Telegram, o mais rápido.** No Telegram, fale com o [@BotFather](https://t.me/BotFather), mande `/newbot` e guarde o token do bot. Mande qualquer mensagem para o bot novo, abra `https://api.telegram.org/botTOKEN_DO_BOT/getUpdates` e copie o número que aparece em `"chat":{"id":...}`.
-
-```sh
 npx wrangler secret put TELEGRAM_TOKEN
-npx wrangler secret put TELEGRAM_CHAT
 ```
 
-**E-mail.** Você precisa de um domínio na Cloudflare, configurado no [Email Service](https://developers.cloudflare.com/email-service/). Preencha `EMAIL_FROM` e `EMAIL_TO` no `wrangler.jsonc` e publique de novo. No plano gratuito, `EMAIL_TO` precisa ser um endereço de destino verificado na sua conta.
+</details>
 
-**ntfy.** Melhor com um servidor ntfy seu, desde que não seja na máquina vigiada. O ntfy.sh público limita as mensagens por endereço IP, e os Workers dividem endereços com outras pessoas, então ele pode recusar seus avisos. Use só como segundo canal.
+## Máquinas
 
-```sh
-npx wrangler secret put NTFY_URL
-```
-
-Cole o endereço `https://` final do tópico, sem redirecionamento. Se o tópico for protegido, configure também `NTFY_TOKEN`.
-
-Agora mande uma mensagem de teste. A resposta diz se cada canal aceitou:
-
-```sh
-curl -X POST -H "Authorization: Bearer SEU_TOKEN" https://b-beat.seu-nome.workers.dev/test
-```
-
-### 5. Instale o cliente na máquina
-
-Copie da pasta `clients/` o arquivo do seu sistema para a máquina e rode. Ele pede o endereço e o token, testa os dois e só então cria o agendamento.
+A página mostra o comando completo, com o seu endereço e o nome que você escolher. O cliente pede o token, testa e só então cria o agendamento.
 
 | Sistema | Comando | Roda por |
 |---|---|---|
@@ -89,84 +67,69 @@ Copie da pasta `clients/` o arquivo do seu sistema para a máquina e rode. Ele p
 | macOS | `sudo sh b-beat.sh install` | launchd |
 | Windows | `powershell -ExecutionPolicy Bypass -File b-beat.ps1 install`, como administrador | Agendador de Tarefas |
 
-No macOS e no Linux também funciona sem `sudo`. No macOS, nesse caso, só roda com você logado.
+No macOS e no Linux também funciona sem `sudo`. No macOS, nesse caso, só roda com você logado. Os outros comandos são `status`, `send` e `uninstall`.
 
-Qualquer coisa que faça uma requisição HTTP a cada 5 minutos pode ser um cliente. Se o seu NAS não tem o comando `crontab`, ponha isto no agendador de tarefas dele:
+Se o seu NAS não tem o comando `crontab`, ponha isto no agendador de tarefas dele, a cada 5 minutos:
 
 ```sh
-curl -X POST -H "Authorization: Bearer SEU_TOKEN" https://b-beat.seu-nome.workers.dev/ping
+curl -X POST -H "Authorization: Bearer SEU_TOKEN" https://b-beat.seu-nome.workers.dev/ping/NAS
 ```
 
-### 6. Teste de verdade
+Com nobreak, instale o cliente com o nome que o NUT usa: `sudo B_BEAT_UPS=seu-nobreak sh b-beat.sh install`. Só no macOS e no Linux.
 
-Remova o cliente com o mesmo comando da instalação, inclusive o `sudo`, mas com `uninstall` no final. Espere cerca de 20 minutos pelo aviso e instale de novo. Deve chegar uma segunda mensagem dizendo que a máquina voltou.
+## Tarefas
 
-Se nenhum aviso chegar, rode `npx wrangler tail` e procure `alert failed`.
+Onde o cliente está instalado, ponha `run`, um nome e o intervalo antes do comando. Ele informa se deu certo ou falhou e mantém o código de saída do seu comando:
 
-## Configuração
+```sh
+sudo sh /etc/b-beat/b-beat.sh run "Backup da noite" 1d /usr/local/bin/backup.sh
+```
 
-No `wrangler.jsonc`, em `vars`. Publique de novo depois de mudar.
+Se você instalou sem `sudo`, o cliente está em `~/.config/b-beat`. Em qualquer outro lugar, uma requisição faz o mesmo:
 
-| Nome | Padrão | O que faz |
-|---|---|---|
-| `MACHINE_NAME` | `Server` | Nome usado nos avisos |
-| `LIMIT_MIN` | `15` | Minutos de silêncio até o aviso. O mínimo é 10, porque o sinal vem a cada 5 |
-| `TIMEZONE` | `UTC` | Fuso dos avisos, como `America/Sao_Paulo` |
-| `LANGUAGE` | `en` | `en` ou `pt` |
-| `EMAIL_FROM`, `EMAIL_TO` | vazio | Remetente e destinatário do e-mail |
-| `UPS` | `false` | Liga a página do nobreak |
-| `PROBES` | vazio | Sites a testar |
+```sh
+curl -X POST -H "Authorization: Bearer SEU_TOKEN" "https://b-beat.seu-nome.workers.dev/ping/Backup%20da%20noite?every=1d"
+```
 
-`PROBES` aceita até 40 sites no plano gratuito. Cada item aceita:
+O intervalo vai de `5m` a `60d`. O aviso vem depois do intervalo mais 10% (no mínimo 10 minutos), então uma tarefa diária tem pouco mais de duas horas de folga. Para avisar uma falha na hora, use `/fail/` no lugar de `/ping/`.
 
-| Campo | O que faz |
-|---|---|
-| `url` | Endereço a testar (obrigatório) |
-| `name` | Nome usado nos avisos |
-| `max_status` | Maior status HTTP que conta como no ar. Padrão `399` |
-| `needs_machine` | `true` para serviços que rodam na máquina. O teste é pulado enquanto ela está sem sinal, para uma queda não virar vários avisos |
+## Canais de aviso
 
-Secrets, criados com `npx wrangler secret put NOME`: `TOKEN`, `TELEGRAM_TOKEN`, `TELEGRAM_CHAT`, `NTFY_URL`, `NTFY_TOKEN` e `READ_TOKEN`.
+Dá para usar mais de um. O aviso conta como enviado quando um deles aceita, então um segundo canal é uma boa reserva. Os segredos ficam no painel da Cloudflare, nas configurações do Worker, ou entram por `npx wrangler secret put NOME`.
 
-## Página do nobreak
+- **Telegram.** Segredo `TELEGRAM_TOKEN`. A página encontra a sua conversa e mostra o número dela. Guarde também como segredo `TELEGRAM_CHAT`: sem ele, o b.beat não consegue avisar pelo Telegram quando o próprio armazenamento falha.
+- **E-mail.** Precisa de um domínio na Cloudflare, configurado no [Email Service](https://developers.cloudflare.com/email-service/). Preencha `EMAIL_FROM` e `EMAIL_TO` no `wrangler.jsonc`. No plano gratuito, `EMAIL_TO` precisa ser um endereço de destino verificado na sua conta.
+- **ntfy.** Segredo `NTFY_URL`, com o endereço `https://` final do tópico, e `NTFY_TOKEN` se ele for protegido. Melhor com um servidor seu, desde que não seja em uma máquina vigiada. O ntfy.sh público limita as mensagens por endereço IP, e os Workers dividem endereços com outras pessoas, então use só como segundo canal.
 
-Só no macOS e no Linux. Com o NUT funcionando na máquina (`upsc seu-nobreak` mostra as leituras):
-
-1. Ponha `"UPS": true` no `wrangler.jsonc`, crie um segundo token com `npx wrangler secret put READ_TOKEN` e publique.
-2. Instale o cliente com o nome do nobreak: `sudo B_BEAT_UPS=seu-nobreak sh b-beat.sh install`. Tire o `sudo` se você instalou sem ele.
-3. Abra `https://b-beat.seu-nome.workers.dev/ups` e cole o token de leitura. Ele só permite ler.
+`TIMEZONE` e `LANGUAGE` (`en` ou `pt`), no `wrangler.jsonc`, mudam como os avisos são escritos. Publique de novo depois de editar esse arquivo.
 
 ## Bom saber
 
-- **Limites.** Se a Cloudflare cair, o b.beat cai junto. O silêncio é percebido de 15 a 20 minutos depois do último sinal.
-- **Plano gratuito.** Com uma máquina, o b.beat faz cerca de 300 gravações no KV por dia, ou cerca de 600 com a página do nobreak. O plano gratuito permite 1.000 para a conta inteira. Se acabarem, o b.beat não funciona até as 00:00 UTC, e ele avisa você disso.
-- **Privacidade.** O Worker guarda a hora do último sinal, o estado de cada site e, se ligada, a leitura do nobreak, tudo na sua própria conta. Não há telemetria.
-- **Token na máquina.** Fica em `/etc/b-beat`, `~/.config/b-beat` ou `C:\Program Files\b-beat`, legível só pelo dono ou por administradores.
+- **Limites.** Se a Cloudflare cair, o b.beat cai junto. O silêncio é percebido de 15 a 20 minutos depois do último sinal. Cabem 100 máquinas e tarefas e 40 sites.
+- **O motivo é uma dedução.** O b.beat compara o tempo ligado da máquina com a queda. No Windows, desligar com a Inicialização Rápida não conta como reinício.
+- **Plano gratuito.** Uma máquina grava cerca de 300 linhas por dia, ou até 600 com nobreak, e um site cerca de 300. O plano gratuito permite 100.000 por dia para a conta inteira.
+- **Privacidade.** O histórico fica na sua própria conta por 90 dias. Não há telemetria.
+- **Tokens.** O `TOKEN` pode mudar tudo e fica em cada máquina, legível só pelo dono ou por administradores. Para alguém ver a página sem mudar nada, crie um segundo segredo, `READ_TOKEN`, e passe esse.
 
 ## Atualizar e remover
 
-Para atualizar, rode isto na pasta do projeto, depois copie o cliente para a máquina e instale de novo:
+Publique a versão nova pelo terminal, com o mesmo nome de Worker e os seus valores no `wrangler.jsonc`. O histórico e os segredos ficam. Depois rode de novo, em cada máquina, o comando de instalação que a página mostra.
 
-```sh
-git stash && git pull && git stash pop
-npm install
-npx wrangler deploy
-```
+**Vindo da 1.0.** Configurações como `MACHINE_NAME`, `PROBES` e `UPS` saíram: máquinas e sites agora entram pela página. Comece pelo `wrangler.jsonc` novo. Clientes da 1.0 continuam funcionando e aparecem como `Server`. Se você instalar de novo com outro nome, remova `Server` na página. O KV antigo não é mais usado e pode ser apagado.
 
-Se o Git apontar conflito no `wrangler.jsonc`, mantenha os seus valores e acrescente os novos.
-
-Para remover, desinstale o cliente e rode `npx wrangler delete`. Se o KV continuar no painel da Cloudflare, apague por lá.
+Para remover o b.beat, desinstale os clientes e apague o Worker no painel da Cloudflare.
 
 ## Desenvolvimento
 
 ```sh
+npm install
 npm test
 npm run dev
 ```
 
-O `npm run dev` precisa de um arquivo `.dev.vars` com valores de teste, como `TOKEN=teste` e `NTFY_URL=http://localhost:8080/teste`.
+O `npm run dev` precisa de um arquivo `.dev.vars` com valores de teste, como `TOKEN=so-para-teste-local` e `NTFY_URL=http://localhost:8080/teste`.
 
-Os testes rodam em Linux, macOS e Windows no GitHub Actions. Achou uma falha de segurança? Use **Report a vulnerability** na aba Security do repositório, em vez de uma issue pública.
+O `src/monitor.js` guarda o estado e as regras, o `src/channels.js` envia os avisos e a pasta `public/` tem a página e os clientes. Os testes rodam em Linux, macOS e Windows no GitHub Actions. Achou uma falha de segurança? Use **Report a vulnerability** na aba Security do repositório, em vez de uma issue pública.
 
 ## Licença
 
