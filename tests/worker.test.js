@@ -1,249 +1,322 @@
+// Runs the real Worker and the real SQL. Only the network, the clock and Cloudflare's wrapper around SQLite are replaced.
 import assert from "node:assert/strict";
-import { beforeEach, test } from "node:test";
-import worker from "../src/index.js";
+import { DatabaseSync } from "node:sqlite";
+import { beforeEach, mock, test } from "node:test";
+import worker, { Monitor } from "../src/index.js";
 
-const MIN = 60000;
 const SITE = "https://site.example/";
 const HOME = "https://home.example/";
 const NTFY = "https://ntfy.example/topic";
-let kv, writes, mails, notes, web, env, minute;
+const MIN = 60000;
+let mails, notes, web, env, db, monitor;
+
+function storage() {
+  db = new DatabaseSync(":memory:");
+  return { sql: { exec(query, ...args) {
+    if (!args.length && query.includes("CREATE")) return db.exec(query);
+    const rows = db.prepare(query).all(...args).map((r) => ({ ...r }));
+    return { toArray: () => rows };
+  } } };
+}
 
 beforeEach(() => {
-  [kv, writes, mails, notes, web] = [new Map(), [], [], [], {}];
-  minute = 30;
+  mock.timers.reset();
+  mock.timers.enable({ apis: ["Date"], now: Date.UTC(2026, 0, 1, 12, 0) });
+  mock.method(console, "error", () => {});
+  mails = []; notes = []; web = {};
   env = {
-    TOKEN: "secret", EMAIL_FROM: "a@site.example", EMAIL_TO: "b@site.example", MACHINE_NAME: "Box",
-    STATE: { get: async (k) => kv.get(k) ?? null, put: async (k, v) => { writes.push(k); kv.set(k, v); } },
-    EMAIL: { send: async (m) => void mails.push(m) },
+    TOKEN: "secret-secret-secret", READ_TOKEN: "reader", EMAIL_FROM: "a@x.example", EMAIL_TO: "b@x.example",
+    EMAIL: { send: async (m) => { if (web.email === "down") throw new Error("email"); mails.push(m.text); } },
+    MONITOR: { getByName: () => ({ fetch: (r, init) => monitor.fetch(r instanceof Request ? r : new Request(r, init)) }) },
   };
+  monitor = new Monitor({ storage: storage() }, env);
   globalThis.fetch = async (url, init) => {
-    if (web[url] === "down") throw new Error("no answer");
-    if (url === NTFY || url.startsWith("https://api.telegram.org/")) notes.push({ url, ...init });
-    return new Response(null, { status: web[url] ?? 200 });
+    const answer = web[url] ?? 200;
+    if (answer === "down") throw new Error("connection refused");
+    if (init?.method === "POST") notes.push({ url, ...init });
+    return typeof answer === "object" ? Response.json(answer) : new Response("", { status: answer });
   };
-  console.error = () => {};
 });
 
-const cron = async (n = 1) => { for (let i = 0; i < n; i++) await worker.scheduled({ scheduledTime: Date.UTC(2026, 0, 1, 12, minute) }, env); };
-const call = (path, { method = "GET", token, body } = {}) =>
-  worker.fetch(new Request("https://b.example" + path, { method, body, headers: token ? { Authorization: `Bearer ${token}` } : {} }), env);
-const ping = () => call("/ping", { method: "POST", token: "secret" });
-const silentFor = (min) => kv.set("last", String(Date.now() - min * MIN));
+const wait = (min) => mock.timers.tick(min * MIN);
+const call = (method, path, body, token = "secret-secret-secret") => worker.fetch(new Request("https://b-beat.example" + path, {
+  method, headers: token ? { Authorization: `Bearer ${token}` } : {}, body: body && JSON.stringify(body),
+}), env);
+const ping = (name = "Box", body = {}, query = "") => call("POST", `/ping/${name}${query}`, body);
+const cron = () => worker.scheduled({ scheduledTime: Date.now() }, env);
+const status = async () => (await call("GET", "/status")).json();
+async function run(min) { for (let i = 0; i < min; i += 5) { wait(5); await cron(); } }
 
-test("machine: one alert when it goes silent, one when it returns", async () => {
-  silentFor(20);
-  await cron(3);
+test("one alert when a machine goes silent and one when it is back", async () => {
+  await ping();
+  await run(15);
+  assert.equal(mails.length, 0);
+  await run(60);
   assert.equal(mails.length, 1);
-  assert.match(mails[0].text, /Box has sent no signal/);
-  assert.equal(mails[0].to, "b@site.example");
+  assert.match(mails[0], /Box has sent no signal since 01\/01\/2026, 12:00/);
   await ping();
   await ping();
   assert.equal(mails.length, 2);
-  assert.match(mails[1].text, /is back .* about 20 min/);
+  assert.match(mails[1], /Box is back .* after 1 h 15 min\.$/);
 });
 
-test("machine: no alert before the first signal or within the limit", async () => {
-  await cron();
-  silentFor(14);
-  await cron();
-  assert.equal(mails.length, 0);
-  env.LIMIT_MIN = 10;
-  await cron();
+test("machines are independent, and names may have spaces and accents", async () => {
+  await ping("Box"); await ping(encodeURIComponent("Servidor de mídia"));
+  for (let i = 0; i < 6; i++) { wait(5); await ping("Box"); await cron(); }
   assert.equal(mails.length, 1);
+  assert.match(mails[0], /Servidor de mídia/);
+  assert.equal((await call("POST", "/ping/%E0%A4%A")).status, 400);
+  assert.equal((await call("POST", "/ping/" + "x".repeat(61))).status, 400);
 });
 
-test("an alert that fails to send is tried again on the next run", async () => {
-  silentFor(20);
+test("the time since boot explains the outage", async () => {
+  for (const [uptime, expected] of [[600, /restarted in the meantime/], [90000, /did not restart/], ["600", /after 30 min\.$/]]) {
+    await ping();
+    await run(30);
+    await ping("Box", { uptime });
+    assert.match(mails.pop(), expected);
+  }
+});
+
+test("a task has its own interval, with slack, and keeps it", async () => {
+  await ping("backup", {}, "?every=1d");
+  await run(26 * 60);
+  assert.equal(mails.length, 0);
+  await run(60);
+  assert.match(mails[0], /backup did not run on time. Its last signal was at 01\/01\/2026, 12:00/);
+  await ping("backup");
+  assert.match(mails[1], /after 36 min/, "only the delay counts, not the whole day");
+  await run(26 * 60);
+  assert.equal(mails.length, 2);
+  for (const every of ["1m", "61d", "x", "0h"]) assert.equal((await ping("backup", {}, `?every=${every}`)).status, 400, every);
+});
+
+test("a task can report that it failed", async () => {
+  await call("POST", "/fail/backup?every=1d");
+  await call("POST", "/fail/backup");
+  assert.equal(mails.length, 1);
+  assert.match(mails[0], /backup reported a failure/);
+  await ping("backup");
+  assert.match(mails[1], /backup is back/);
+});
+
+test("a late task that then fails says so", async () => {
+  await ping("backup", {}, "?every=1d");
+  await run(27 * 60);
+  await call("POST", "/fail/backup");
+  await call("POST", "/fail/backup");
+  assert.equal(mails.length, 2);
+  assert.match(mails[1], /backup reported a failure \(02\/01\/2026, 15:00\)/);
+});
+
+test("a task that fails while the late alert is on its way still gets both messages", async () => {
+  await ping("backup", {}, "?every=1d");
+  wait(27 * 60);
   const send = env.EMAIL.send;
-  env.EMAIL.send = async () => { throw new Error("refused"); };
+  let failing;
+  env.EMAIL.send = async (m) => { failing ??= call("POST", "/fail/backup"); await new Promise((ok) => setTimeout(ok, 20)); return send(m); };
   await cron();
-  env.EMAIL.send = send;
-  await cron(2);
-  assert.equal(mails.length, 1);
-});
-
-test("ntfy works without email, and either channel is enough", async () => {
-  env.NTFY_URL = NTFY;
-  env.NTFY_TOKEN = "nt";
-  silentFor(20);
-  env.EMAIL.send = async () => { throw new Error("refused"); };
-  await cron(2);
-  assert.equal(notes.length, 1);
-  assert.equal(notes[0].headers.Authorization, "Bearer nt");
-  delete env.EMAIL_FROM;
-  await ping();
-  assert.equal(notes.length, 2);
-});
-
-test("a refused ntfy message counts as not sent", async () => {
-  delete env.EMAIL_FROM;
-  env.NTFY_URL = NTFY;
-  web[NTFY] = 403;
-  silentFor(20);
-  await cron(2);
-  assert.equal(notes.length, 2);
-  assert.equal(kv.has("outage"), false);
-});
-
-test("missing configuration fails loudly", async () => {
-  delete env.EMAIL_TO;
-  await assert.rejects(cron(), /not configured/);
-  assert.equal((await ping()).status, 500);
-});
-
-for (const failure of [404, 503, "down"])
-  test(`probe with ${failure}: alert on the third failure and on return`, async () => {
-    env.PROBES = [{ name: "Site", url: SITE }];
-    web[SITE] = failure;
-    await cron(2);
-    assert.equal(mails.length, 0);
-    await cron(3);
-    assert.equal(mails.length, 1);
-    assert.match(mails[0].text, /Site is down/);
-    assert.equal(writes.length, 4, "no KV writes while it stays down");
-    web[SITE] = 200;
-    await cron(2);
-    assert.equal(mails.length, 2);
-  });
-
-test("probe: failures that are not in a row never alert", async () => {
-  env.PROBES = [{ url: SITE }];
-  for (const status of [500, 500, 200, 500, 500]) { web[SITE] = status; await cron(); }
-  assert.equal(mails.length, 0);
-});
-
-test("probe: redirects are up, max_status and needs_machine are respected", async () => {
-  env.PROBES = [{ url: SITE }, { name: "Home", url: HOME, needs_machine: true, max_status: 499 }];
-  web[SITE] = 302;
-  web[HOME] = 502;
-  await cron(4);
-  assert.equal(mails.length, 0, "Home is skipped while the machine is silent");
-  kv.set("last", String(Date.now()));
-  web[HOME] = 401;
-  await cron(4);
-  assert.equal(mails.length, 0);
-  web[HOME] = 502;
-  await cron(3);
-  assert.match(mails[0].text, /Home is down/);
-});
-
-test("a KV failure or a bad probe does not silence the other checks", async () => {
-  env.PROBES = [{ url: SITE }, { url: "not a url" }, null, { url: HOME }];
-  web[HOME] = 500;
-  const get = env.STATE.get;
-  env.STATE.get = async (k) => { if (k === `probe:${SITE}`) throw new Error("KV"); return get(k); };
-  silentFor(20);
-  for (let i = 0; i < 3; i++) await assert.rejects(cron(), /3 check\(s\) failed/);
+  await failing;
   assert.equal(mails.length, 2);
+  assert.match(mails[1], /reported a failure/);
 });
 
-test("a damaged record does not silence the alert", async () => {
-  kv.set("outage", "{broken");
-  silentFor(20);
+test("a site linked to something that signals rarely is still checked", async () => {
+  await ping("backup", {}, "?every=1d");
+  await call("POST", "/sites", { url: SITE, machine: "backup" });
+  web[SITE] = "down";
+  await run(60);
+  assert.equal(mails.length, 1);
+});
+
+test("a forgotten machine alerts no more", async () => {
+  await ping();
+  await call("DELETE", "/ping/Box");
+  await run(60);
+  assert.equal(mails.length, 0);
+  assert.deepEqual((await status()).beats, []);
+});
+
+test("a refused alert is sent again until one channel accepts it", async () => {
+  await ping();
+  wait(20);
+  web.email = "down";
+  await assert.rejects(cron(), /check failed/);
+  delete web.email;
+  await cron();
   await cron();
   assert.equal(mails.length, 1);
 });
 
-test("a wrong TIMEZONE does not block the alert, and Portuguese works", async () => {
-  Object.assign(env, { TIMEZONE: "Mars/Base", LANGUAGE: "pt" });
-  silentFor(20);
-  await cron();
-  assert.match(mails[0].text, /sem sinal desde .* UTC/);
-});
-
-test("access: tokens, methods and unknown paths", async () => {
-  assert.equal((await call("/ping", { method: "POST" })).status, 401);
-  assert.equal((await call("/ping", { method: "POST", token: "wrong!" })).status, 401);
-  assert.equal((await call("/ping")).status, 405);
-  assert.equal((await call("/other")).status, 404);
-  assert.equal((await call("/ups")).status, 404, "UPS is off by default");
-  delete env.TOKEN;
-  assert.equal((await call("/ping", { method: "POST", token: "undefined" })).status, 401);
-});
-
-test("UPS: reading, read token and empty values", async () => {
-  Object.assign(env, { UPS: true, READ_TOKEN: "read" });
-  const post = (body, token = "secret") => call("/ups", { method: "POST", token, body });
-  assert.equal((await post("{}", "read")).status, 401, "the read token cannot write");
-  for (const bad of ["null", "[]", "{}", "x"]) assert.equal((await post(bad)).status, 400);
-  assert.equal((await post(JSON.stringify({ status: "OL", battery: null, battery_voltage: "", load: "12.5" }))).status, 200);
-  assert.equal((await call("/ups.json")).status, 401);
-  const { last, history } = await (await call("/ups.json", { token: "read" })).json();
-  assert.deepEqual([last.battery, last.battery_voltage, last.load, last.on_battery_since], [null, null, 12.5, null]);
-  assert.equal(history.length, 1);
-});
-
-test("UPS: repeated readings do not spend KV writes, a status change does", async () => {
-  env.UPS = true;
-  const post = (status) => call("/ups", { method: "POST", token: "secret", body: JSON.stringify({ status }) });
-  await post("OL"); await post("OL"); await post("OB DISCHRG");
-  assert.equal(writes.length, 2);
-  assert.ok(JSON.parse(kv.get("ups")).last.on_battery_since);
-});
-
-test("dashboard: it has a policy and does not show the machine name before sign-in", async () => {
-  Object.assign(env, { UPS: true, MACHINE_NAME: "Family home" });
-  const r = await call("/ups");
-  assert.match(r.headers.get("Content-Security-Policy"), /default-src 'none'/);
-  assert.doesNotMatch(await r.text(), /Family home/);
-});
-
-test("needs_machine: nothing about the service when the machine is what died", async () => {
-  env.PROBES = [{ name: "Home", url: HOME, needs_machine: true }];
-  web[HOME] = "down";
-  for (const age of [3, 6.5, 13, 18, 200]) { silentFor(age); await cron(); }
-  assert.deepEqual(mails.map((m) => /Box has sent no signal/.test(m.text)), [true]);
+test("an outage that ended before anyone could be told gives one message", async () => {
   await ping();
+  wait(20);
+  web.email = "down";
+  await assert.rejects(cron());
+  await ping();
+  delete web.email;
   await cron();
-  assert.equal(mails.length, 2, "one failure while it starts again is not three in a row");
+  assert.equal(mails.length, 1);
+  assert.match(mails[0], /is back .* after 20 min/);
 });
 
-test("probes run at most five at a time", async () => {
-  let open = 0, most = 0;
-  env.PROBES = Array.from({ length: 12 }, (_, i) => ({ url: `${SITE}${i}` }));
+test("a signal that arrives while the alert is on its way does not repeat it", async () => {
+  await ping();
+  wait(20);
+  const send = env.EMAIL.send;
+  env.EMAIL.send = async (m) => { await new Promise((ok) => setImmediate(ok)); return send(m); };
+  await Promise.all([cron(), ping(), ping()]);
+  await cron();
+  assert.deepEqual(mails.map((m) => m[0] + m[1]), [..."🔴"].map((c) => c).concat("✅ "));
+});
+
+test("sites: three failures in a row, then back", async () => {
+  await call("POST", "/sites", { url: SITE, name: "Site" });
+  web[SITE] = 500;
+  await run(10);
+  web[SITE] = 200;
+  await run(5);
+  web[SITE] = "down";
+  await run(10);
+  assert.equal(mails.length, 0);
+  await run(30);
+  assert.equal(mails.length, 1);
+  assert.match(mails[0], /Site is down since 01\/01\/2026, 12:20/);
+  web[SITE] = 302;
+  await run(5);
+  assert.match(mails[1], /Site is back/);
+  await call("DELETE", `/sites?url=${encodeURIComponent(SITE)}`);
+  assert.deepEqual((await status()).sites, []);
+});
+
+test("sites: max_status and bad input", async () => {
+  await call("POST", "/sites", { url: SITE, max_status: 499 });
+  web[SITE] = 401;
+  await run(20);
+  assert.equal(mails.length, 0);
+  for (const body of [{}, { url: "x" }, { url: "file:///etc/passwd" }, { url: "https://u:p@x.example/" }, { url: SITE, max_status: 999 }]) {
+    assert.equal((await call("POST", "/sites", body)).status, 400);
+  }
+});
+
+test("a site that lives on a machine says nothing when the machine is what died", async () => {
+  for (const phase of [1, 2, 3, 4]) {
+    await ping();
+    await call("POST", "/sites", { url: HOME, name: "Home", machine: "Box" });
+    wait(phase);
+    web[HOME] = "down";
+    for (let i = 0; i < 12; i++) { await cron(); wait(5); }
+    assert.equal(mails.length, 1, `died ${phase} min after a signal`);
+    await ping();
+    await cron();
+    assert.equal(mails.length, 2, "one failure while it starts again is not three in a row");
+    web[HOME] = 200;
+    await cron();
+    mails = [];
+  }
+});
+
+test("sites are checked at most five at a time, and an error in one does not stop the others", async () => {
+  let open = 0, most = 0, total = 0;
+  for (let i = 0; i < 12; i++) await call("POST", "/sites", { url: `${SITE}${i}` });
   globalThis.fetch = async () => {
-    most = Math.max(most, ++open);
-    await new Promise((ok) => setTimeout(ok, 5));
+    total++; most = Math.max(most, ++open);
+    await new Promise((ok) => setImmediate(ok));
     open--;
     return new Response();
   };
   await cron();
-  assert.equal(most, 5);
+  assert.deepEqual([most, total], [5, 12]);
 });
 
-test("when KV refuses writes, one message an hour replaces the false alerts", async () => {
-  env.PROBES = [{ url: SITE }];
-  web[SITE] = 500;
-  silentFor(20);
-  env.STATE.put = async () => { throw new Error("limit"); };
-  for (minute = 0; minute < 60; minute += 5) await assert.rejects(cron());
-  assert.equal(mails.length, 1);
-  assert.match(mails[0].text, /cannot save its state/);
-});
-
-test("LIMIT_MIN below 10 is raised to 10", async () => {
-  env.LIMIT_MIN = 3;
-  silentFor(9);
-  await cron();
+test("power: battery and mains, and a machine that ran out of battery", async () => {
+  const reading = (s, battery) => call("POST", "/ups/Box", { status: s, battery });
+  await ping(); await reading("OL", 100);
   assert.equal(mails.length, 0);
+  wait(5); await ping(); await reading("OB DISCHRG", "62");
+  assert.match(mails[0], /Box is running on battery since .* with 62% left/);
+  await run(20);
+  assert.match(mails[1], /no signal since .* on battery \(62%\) in the last signal, so this looks like a power cut/);
+  await ping("Box", { uptime: 60 }); await reading("OL CHRG", 5);
+  assert.match(mails[2], /restarted/);
+  assert.match(mails[3], /back on mains power .* after 20 min/);
+  assert.equal((await call("POST", "/ups/Box", null)).status, 400);
+  await reading("OL", null);
+  assert.equal((await status()).ups[0].last.battery, null, "no reading is not a flat battery");
 });
 
-test("Telegram works alone, and redirects are never followed", async () => {
+test("tokens: each one opens only what it should", async () => {
+  assert.equal((await call("GET", "/status", null, null)).status, 401);
+  assert.equal((await call("POST", "/ping", null, "wrong!")).status, 401);
+  assert.equal((await call("GET", "/status", null, "reader")).status, 200);
+  for (const [m, p] of [["POST", "/ping"], ["DELETE", "/ping/Box"], ["POST", "/sites"], ["POST", "/test"], ["GET", "/telegram"]]) {
+    assert.equal((await call(m, p, null, "reader")).status, 403, p);
+  }
+  assert.equal((await call("POST", "/check")).status, 404);
+  delete env.READ_TOKEN;
+  assert.equal((await call("GET", "/status", null, "undefined")).status, 401);
+  assert.equal((await call("GET", "/status")).headers.get("X-Token"), "owner");
+  for (const bad of ["short", "a password with spaces!"]) {
+    env.TOKEN = bad;
+    assert.equal((await call("GET", "/status", null, bad)).status, 503);
+  }
+  delete env.TOKEN;
+  assert.equal((await call("GET", "/status", null, "undefined")).status, 503);
+  await assert.rejects(cron(), /missing secret TOKEN/);
+});
+
+test("without an alert channel nothing pretends to work", async () => {
   delete env.EMAIL_FROM;
-  Object.assign(env, { TELEGRAM_TOKEN: "1:x", TELEGRAM_CHAT: "42" });
-  silentFor(20);
-  await cron();
-  assert.equal(notes[0].url, "https://api.telegram.org/bot1:x/sendMessage");
-  assert.equal(notes[0].redirect, "manual");
-  assert.equal(JSON.parse(notes[0].body).chat_id, "42");
+  assert.equal((await ping()).status, 503);
+  await assert.rejects(cron(), /no alert channel/);
+  assert.match((await status()).problem, /no alert channel/);
 });
 
-test("/test reports each channel and needs the token", async () => {
-  assert.equal((await call("/test", { method: "POST" })).status, 401);
+test("Telegram connects from the page, without looking up a number", async () => {
+  delete env.EMAIL_FROM;
+  env.TELEGRAM_TOKEN = "1:x";
+  assert.equal((await status()).telegram, true);
+  web["https://api.telegram.org/bot1:x/getUpdates"] = { result: [{ message: { chat: { id: 42, first_name: "Ana" } } }, { message: { chat: { id: 42, first_name: "Ana" } } }, {}] };
+  assert.deepEqual(await (await call("GET", "/telegram")).json(), [{ id: "42", name: "Ana" }]);
+  assert.equal((await call("POST", "/telegram", { chat: "x" })).status, 400);
+  await call("POST", "/telegram", { chat: "42" });
+  assert.equal((await status()).telegram, false);
+  assert.equal((await status()).chat, "42");
+  assert.equal((await (await call("GET", "/status", null, "reader")).json()).chat, null);
+  assert.equal(await (await call("POST", "/test")).text(), "telegram: accepted\n");
+  assert.equal(JSON.parse(notes[0].body).chat_id, "42");
+  assert.equal(notes[0].redirect, "manual", "a redirect would turn the message into a GET that delivers nothing");
+});
+
+test("/test reports each channel", async () => {
   env.NTFY_URL = NTFY;
   web[NTFY] = 429;
-  const r = await call("/test", { method: "POST", token: "secret" });
+  const r = await call("POST", "/test");
   assert.equal(r.status, 502);
   assert.equal(await r.text(), "email: accepted\nntfy: HTTP 429\n");
+});
+
+test("when the monitor cannot run, one message an hour says so", async () => {
+  env.MONITOR = { getByName: () => ({ fetch: async () => { throw new Error("limit"); } }) };
+  for (let i = 0; i < 12; i++) { await assert.rejects(cron(), /limit/); wait(5); }
   assert.equal(mails.length, 1);
+  assert.match(mails[0], /cannot run its checks/);
+  Object.assign(env, { TELEGRAM_TOKEN: "1:x", TELEGRAM_CHAT: "42", EMAIL_FROM: "" });
+  await assert.rejects(cron());
+  assert.match(notes[0].body, /cannot run its checks/);
+});
+
+test("Portuguese, time zone, and a mistyped time zone", async () => {
+  Object.assign(env, { LANGUAGE: "pt", TIMEZONE: "America/Sao_Paulo" });
+  await ping(); await run(20);
+  assert.match(mails[0], /Box está sem dar sinal desde 01\/01\/2026, 09:00/);
+  env.TIMEZONE = "Sao_Paulo";
+  await ping();
+  assert.match(mails[1], /UTC/);
+});
+
+test("history older than 90 days is erased", async () => {
+  await ping(); await run(20); await ping();
+  wait(91 * 1440); await ping(); await cron();
+  assert.equal(db.prepare("SELECT count(*) AS n FROM outages").get().n, 0);
 });
